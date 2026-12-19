@@ -7,6 +7,8 @@ import { useRouter } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import LevelEditor from '@/components/level-editor';
 import MainMenu from '@/components/main-menu';
+import RowEditor from '@/components/row-editor';
+import { CheckRow, DEFAULT_ROWS, LOGIN_ROW_ID, MISSION_ROW_ID, normalizeRows } from '@/lib/rows';
 import { normalizeLevels, normalizeSubLevels } from '@/lib/levels';
 
 Notifications.setNotificationHandler({
@@ -46,6 +48,8 @@ const STORAGE_FINALIZED_KEY = '@gersang_finalized_v8';
 const STORAGE_ORDER_KEY = '@gersang_col_order_v8';
 const STORAGE_MISSION_KEY = '@gersang_mission_v8';
 const STORAGE_LOGIN_KEY = '@gersang_login_v1';   // 접속 체크 (미션처럼 매일 초기화). lib/backup.ts 의 KEY 와 같은 값
+const STORAGE_ROWS_KEY = '@gersang_rows_v1';             // 체크 줄 목록 [{ id, label }]. lib/backup.ts 의 KEY 와 같은 값
+const STORAGE_ROWCHECKS_KEY = '@gersang_rowchecks_v1';   // 추가한 줄의 체크 { [id]: boolean[] } (매일 초기화). lib/backup.ts 의 KEY 와 같은 값
 const STORAGE_LEVELS_KEY = '@gersang_levels_v1'; // 메뉴에서 고친 대표 캐릭(맨 윗칸) 레벨 [계정] (폰에만 저장). lib/backup.ts 의 KEY 와 같은 값
 const STORAGE_SUBLEVELS_KEY = '@gersang_sublevels_v1'; // 나머지 캐릭(2·3번째 칸) 레벨 [계정][2] (폰에만 저장, 기본 210). lib/backup.ts 의 KEY 와 같은 값
 
@@ -117,6 +121,9 @@ export default function App() {
   const [historyData, setHistoryData] = useState<HistoryItem[]>([]);
   const [monthIndex, setMonthIndex] = useState(0);
   const [isFinalized, setIsFinalized] = useState(false);
+  const [rows, setRows] = useState<CheckRow[]>(DEFAULT_ROWS);
+  const [extraChecks, setExtraChecks] = useState<Record<string, boolean[]>>({}); // 접속·미션이 아닌 줄의 체크
+  const [rowEditOpen, setRowEditOpen] = useState(false);
   const [columnOrder, setColumnOrder] = useState(DEFAULT_ORDER);
   const [dragPos, setDragPos] = useState<number | null>(null);
   const [cellSize, setCellSize] = useState(45);
@@ -177,6 +184,7 @@ export default function App() {
 
   const missionCount = missionState.filter(Boolean).length;
   const missionH = Math.round(cellSize * 0.52);
+  const hasMission = rows.some((r) => r.id === MISSION_ROW_ID); // 임무 줄을 빼면 임무 수는 표시·기록하지 않는다
 
   // 앱 시작할 때 한 번만 초기화
   useEffect(() => {
@@ -185,10 +193,10 @@ export default function App() {
 
   // 진행도가 바뀔 때만 알림 다시 등록
   useEffect(() => {
-    setupNotifications(completedCount, totalActiveCount, missionCount);
-  }, [completedCount, totalActiveCount, missionCount]);
+    setupNotifications(completedCount, totalActiveCount, hasMission ? missionCount : null);
+  }, [completedCount, totalActiveCount, missionCount, hasMission]);
 
-  const setupNotifications = async (completed: number, total: number, mission: number) => {
+  const setupNotifications = async (completed: number, total: number, mission: number | null) => {
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
     let finalStatus = existingStatus;
     if (existingStatus !== 'granted') {
@@ -197,19 +205,21 @@ export default function App() {
     }
     if (finalStatus !== 'granted') return;
 
+    const missionText = mission === null ? '' : `, 임무 ${mission}/${COLS}`;
+
     // 이 두 개만 지우고 다시 건다 (삼인검 완료 알림까지 날아가지 않도록)
     await Notifications.cancelScheduledNotificationAsync('daily-1130').catch(() => {});
     await Notifications.cancelScheduledNotificationAsync('daily-2200').catch(() => {});
 
     await Notifications.scheduleNotificationAsync({
       identifier: 'daily-1130',
-      content: { title: "정탐배럭", body: `정탐 ${completed}/${total}, 임무 ${mission}/${COLS} 입니다.` },
+      content: { title: "정탐배럭", body: `정탐 ${completed}/${total}${missionText} 입니다.` },
       trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour: 11, minute: 30 },
     });
 
     await Notifications.scheduleNotificationAsync({
       identifier: 'daily-2200',
-      content: { title: "정탐배럭", body: `정탐 ${completed}/${total}, 임무 ${mission}/${COLS} 입니다.` },
+      content: { title: "정탐배럭", body: `정탐 ${completed}/${total}${missionText} 입니다.` },
       trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour: 22, minute: 0 },
     });
   };
@@ -225,6 +235,10 @@ export default function App() {
       const savedLogin = await AsyncStorage.getItem(STORAGE_LOGIN_KEY);
       const savedLevels = await AsyncStorage.getItem(STORAGE_LEVELS_KEY);
       const savedSubLevels = await AsyncStorage.getItem(STORAGE_SUBLEVELS_KEY);
+      const savedRows = await AsyncStorage.getItem(STORAGE_ROWS_KEY);
+      const savedRowChecks = await AsyncStorage.getItem(STORAGE_ROWCHECKS_KEY);
+      const loadedRows = normalizeRows(savedRows !== null ? JSON.parse(savedRows) : null);
+      setRows(loadedRows);
 
       let currentHistory: HistoryItem[] = savedHistory ? JSON.parse(savedHistory) : [];
       if (savedHeader !== null) setHeaderState(normalizeFlags(JSON.parse(savedHeader)));
@@ -299,8 +313,7 @@ export default function App() {
             year: parseInt(y, 10),
             completed: oldCompleted,
             total: activeCount,
-            mission: oldMission,
-            missionTotal: COLS,
+            ...(loadedRows.some((r) => r.id === MISSION_ROW_ID) ? { mission: oldMission, missionTotal: COLS } : {}),
           };
           const existingIndex = currentHistory.findIndex(item => item.date === pastDateString);
           if (existingIndex !== -1) {
@@ -323,9 +336,15 @@ export default function App() {
         const emptyLogin = Array(COLS).fill(false);
         setLoginState(emptyLogin);
         await AsyncStorage.setItem(STORAGE_LOGIN_KEY, JSON.stringify(emptyLogin));
+        setExtraChecks({});
+        await AsyncStorage.setItem(STORAGE_ROWCHECKS_KEY, '{}');
         await AsyncStorage.setItem(STORAGE_DATE_KEY, todayKey);
       } else {
         if (savedGrid !== null) setGridState(normalizeGrid(JSON.parse(savedGrid)));
+        if (savedRowChecks !== null) {
+          const parsed: Record<string, unknown> = JSON.parse(savedRowChecks) ?? {};
+          setExtraChecks(Object.fromEntries(Object.entries(parsed).map(([id, v]) => [id, normalizeFlags(v)])));
+        }
         const savedFinalized = await AsyncStorage.getItem(STORAGE_FINALIZED_KEY);
         setIsFinalized(savedFinalized === 'true');
       }
@@ -381,6 +400,33 @@ export default function App() {
     next[colId] = !next[colId];
     setLoginState(next);
     await AsyncStorage.setItem(STORAGE_LOGIN_KEY, JSON.stringify(next));
+  };
+
+  // 체크 줄 하나의 체크 상태. 접속·미션은 예전 저장 키를 그대로 쓴다.
+  const checksOf = (id: string): boolean[] =>
+    id === LOGIN_ROW_ID ? loginState : id === MISSION_ROW_ID ? missionState : extraChecks[id] ?? normalizeFlags(null);
+
+  const toggleRow = async (id: string, colId: number) => {
+    if (id === LOGIN_ROW_ID) return toggleLogin(colId);
+    if (id === MISSION_ROW_ID) return toggleMission(colId);
+    if (isFinalized) return;
+    const list = [...checksOf(id)];
+    list[colId] = !list[colId];
+    const next = { ...extraChecks, [id]: list };
+    setExtraChecks(next);
+    await AsyncStorage.setItem(STORAGE_ROWCHECKS_KEY, JSON.stringify(next));
+  };
+
+  // 메뉴 > 체크 줄 설정에서 저장. 뺀 줄의 체크는 버린다.
+  const saveRows = async (next: CheckRow[]) => {
+    const kept = Object.fromEntries(Object.entries(extraChecks).filter(([id]) => next.some((r) => r.id === id)));
+    setRows(next);
+    setExtraChecks(kept);
+    setRowEditOpen(false);
+    await AsyncStorage.multiSet([
+      [STORAGE_ROWS_KEY, JSON.stringify(next)],
+      [STORAGE_ROWCHECKS_KEY, JSON.stringify(kept)],
+    ]);
   };
 
   const moveColumn = async (from: number, to: number) => {
@@ -592,7 +638,7 @@ export default function App() {
             <Text style={styles.todayText}>오늘 ({todayString})</Text>
             <View style={styles.scoreRow}>
               <Text style={styles.todayScore}>정탐 {completedCount} / {totalActiveCount}</Text>
-              <Text style={styles.missionScore}>임무 {missionCount} / {COLS}</Text>
+              {hasMission && <Text style={styles.missionScore}>임무 {missionCount} / {COLS}</Text>}
             </View>
           </View>
           {!isFinalized ? (
@@ -697,35 +743,23 @@ export default function App() {
                   { transform: [{ translateX: shiftAnims[pos] }] },
                 ]}
               >
-                {/* 접속 체크 줄 (맨 왼쪽 칸에 흐릿하게 '접속') */}
-                <TouchableOpacity
-                  style={[styles.missionCell, { height: missionH }]}
-                  disabled={isFinalized}
-                  activeOpacity={0.6}
-                  onPress={() => toggleLogin(colId)}
-                >
-                  <View style={styles.checkInner}>
-                    {pos === 0 && <Text style={styles.rowTag}>접속</Text>}
-                    {loginState[colId] && (
-                      <Text style={[styles.missionCheck, { fontSize: missionH * 0.72 }]}>✓</Text>
-                    )}
-                  </View>
-                </TouchableOpacity>
-
-                {/* 미션 체크 줄 (맨 왼쪽 칸에 흐릿하게 '미션') */}
-                <TouchableOpacity
-                  style={[styles.missionCell, { height: missionH }]}
-                  disabled={isFinalized}
-                  activeOpacity={0.6}
-                  onPress={() => toggleMission(colId)}
-                >
-                  <View style={styles.checkInner}>
-                    {pos === 0 && <Text style={styles.rowTag}>미션</Text>}
-                    {missionState[colId] && (
-                      <Text style={[styles.missionCheck, { fontSize: missionH * 0.72 }]}>✓</Text>
-                    )}
-                  </View>
-                </TouchableOpacity>
+                {/* 체크 줄 (맨 왼쪽 칸에 줄 이름을 흐릿하게). 메뉴 > 체크 줄 설정에서 바꾼다 */}
+                {rows.map((row) => (
+                  <TouchableOpacity
+                    key={row.id}
+                    style={[styles.missionCell, { height: missionH }]}
+                    disabled={isFinalized}
+                    activeOpacity={0.6}
+                    onPress={() => toggleRow(row.id, colId)}
+                  >
+                    <View style={styles.checkInner}>
+                      {pos === 0 && row.label !== '' && <Text style={styles.rowTag} numberOfLines={1}>{row.label}</Text>}
+                      {checksOf(row.id)[colId] && (
+                        <Text style={[styles.missionCheck, { fontSize: missionH * 0.72 }]}>✓</Text>
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                ))}
 
                 <View style={[styles.headerCell, { height: cellSize }]}>
                   <View style={[styles.headerBadge, headerState[colId] && styles.headerBadgeActive]}>
@@ -772,7 +806,7 @@ export default function App() {
 
           {/* 헤더 줄 위에 얹은 투명 레이어: 탭 = 뱃지 토글, 길게 누르고 끌기 = 열 이동 */}
           <View
-            style={[styles.dragLayer, { top: missionH * 2, height: cellSize, width: cellSize * COLS }]}
+            style={[styles.dragLayer, { top: missionH * rows.length, height: cellSize, width: cellSize * COLS }]}
             {...panResponder.panHandlers}
           />
         </View>
@@ -784,9 +818,12 @@ export default function App() {
         onClose={() => setMenuOpen(false)}
         items={[
           { key: 'levels', label: '📈 캐릭별 레벨 수정', onPress: () => setLevelEditOpen(true) },
+          { key: 'rows', label: '✅ 체크 줄 설정', onPress: () => setRowEditOpen(true) },
           { key: 'update', label: '⬆️ 최신 버전으로 업데이트', onPress: openUpdate },
         ]}
       />
+
+      <RowEditor visible={rowEditOpen} rows={rows} onClose={() => setRowEditOpen(false)} onSave={saveRows} />
 
       <LevelEditor
         visible={levelEditOpen}

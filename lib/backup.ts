@@ -18,6 +18,8 @@ const KEY = {
   login: '@gersang_login_v1', // 접속 체크 (app/(tabs)/index.tsx)
   levels: '@gersang_levels_v1', // 메뉴에서 고친 대표 캐릭 레벨 [숫자 | null] (app/(tabs)/index.tsx)
   sublevels: '@gersang_sublevels_v1', // 나머지 캐릭 레벨 [계정][숫자 | null] (app/(tabs)/index.tsx)
+  rows: '@gersang_rows_v1', // 체크 줄 목록 [{ id, label }] (app/(tabs)/index.tsx)
+  rowchecks: '@gersang_rowchecks_v1', // 추가한 체크 줄의 체크 { [id]: boolean[] } (app/(tabs)/index.tsx)
   samin: '@gersang_samin_v1', // 삼인검 { active, records } (app/samingeom.tsx)
 } as const;
 
@@ -204,6 +206,14 @@ export function parseBackup(text: string): ParsedBackup {
   if (KEY.sublevels in d) {
     const v = d[KEY.sublevels];
     if (!Array.isArray(v) || !v.every((c) => Array.isArray(c) && c.every((x) => x === null || isNum(x)))) return bad;
+  }
+  if (KEY.rows in d) {
+    const v = d[KEY.rows];
+    if (!Array.isArray(v) || !v.every((r) => isPlainObject(r) && typeof r.id === 'string' && typeof r.label === 'string')) return bad;
+  }
+  if (KEY.rowchecks in d) {
+    const v = d[KEY.rowchecks];
+    if (!isPlainObject(v) || !Object.values(v).every((c) => Array.isArray(c))) return bad;
   }
   if (KEY.date in d) {
     const v = d[KEY.date];
