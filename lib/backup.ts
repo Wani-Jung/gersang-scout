@@ -20,6 +20,7 @@ const KEY = {
   sublevels: '@gersang_sublevels_v1', // 나머지 캐릭 레벨 [계정][숫자 | null] (app/(tabs)/index.tsx)
   rows: '@gersang_rows_v1', // 체크 줄 목록 [{ id, label }] (app/(tabs)/index.tsx)
   rowchecks: '@gersang_rowchecks_v1', // 추가한 체크 줄의 체크 { [id]: boolean[] } (app/(tabs)/index.tsx)
+  summon: '@gersang_summon_v1', // 칸별 소환 O/X [계정][칸] (app/(tabs)/index.tsx)
   samin: '@gersang_samin_v1', // 삼인검 { active, records } (app/samingeom.tsx)
 } as const;
 
@@ -214,6 +215,10 @@ export function parseBackup(text: string): ParsedBackup {
   if (KEY.rowchecks in d) {
     const v = d[KEY.rowchecks];
     if (!isPlainObject(v) || !Object.values(v).every((c) => Array.isArray(c))) return bad;
+  }
+  if (KEY.summon in d) {
+    const v = d[KEY.summon];
+    if (!Array.isArray(v) || !v.every((c) => Array.isArray(c))) return bad;
   }
   if (KEY.date in d) {
     const v = d[KEY.date];

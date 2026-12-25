@@ -10,6 +10,7 @@ import MainMenu from '@/components/main-menu';
 import RowEditor from '@/components/row-editor';
 import { CheckRow, DEFAULT_ROWS, LOGIN_ROW_ID, MISSION_ROW_ID, normalizeRows } from '@/lib/rows';
 import { normalizeLevels, normalizeSubLevels } from '@/lib/levels';
+import { CellView, Mark, VIEW_LABELS, nextMark, nextView, normalizeSummon } from '@/lib/summon';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
@@ -26,7 +27,7 @@ const SUB_LABELS = [
   ['모자', '맨끝소', '참심판'],
   ['피겜', '지녀스', '소사겜'],
 ];
-// [국적] 버튼을 켰을 때 이름 대신 보여 줄 국적·성별 (SUB_LABELS 와 같은 자리). 사용자가 준 국적표 기준
+// 국적 보기에서 이름 대신 보여 줄 국적·성별 (SUB_LABELS 와 같은 자리). 사용자가 준 국적표 기준
 const NATIONS = [
   ['중남2', '중남', '조녀'],
   ['중녀', '일녀', '대남'],
@@ -50,6 +51,7 @@ const STORAGE_MISSION_KEY = '@gersang_mission_v8';
 const STORAGE_LOGIN_KEY = '@gersang_login_v1';   // 접속 체크 (미션처럼 매일 초기화). lib/backup.ts 의 KEY 와 같은 값
 const STORAGE_ROWS_KEY = '@gersang_rows_v1';             // 체크 줄 목록 [{ id, label }]. lib/backup.ts 의 KEY 와 같은 값
 const STORAGE_ROWCHECKS_KEY = '@gersang_rowchecks_v1';   // 추가한 줄의 체크 { [id]: boolean[] } (매일 초기화). lib/backup.ts 의 KEY 와 같은 값
+const STORAGE_SUMMON_KEY = '@gersang_summon_v1';         // 칸별 소환 O/X [계정][칸] (매일 초기화하지 않음). lib/backup.ts 의 KEY 와 같은 값
 const STORAGE_LEVELS_KEY = '@gersang_levels_v1'; // 메뉴에서 고친 대표 캐릭(맨 윗칸) 레벨 [계정] (폰에만 저장). lib/backup.ts 의 KEY 와 같은 값
 const STORAGE_SUBLEVELS_KEY = '@gersang_sublevels_v1'; // 나머지 캐릭(2·3번째 칸) 레벨 [계정][2] (폰에만 저장, 기본 210). lib/backup.ts 의 KEY 와 같은 값
 
@@ -131,7 +133,8 @@ export default function App() {
   const [levels, setLevels] = useState<(number | null)[][]>(() => LEVELS.map((l, c) => [l, ...normalizeSubLevels(null, COLS)[c]]));
   const [menuOpen, setMenuOpen] = useState(false);
   const [levelEditOpen, setLevelEditOpen] = useState(false);
-  const [nationView, setNationView] = useState(false); // [국적] 보기: 칸에 이름 대신 국적·성별 (칸 누르기는 평소처럼 된다)
+  const [cellView, setCellView] = useState<CellView>('name'); // 칸에 보여 줄 것: 이름 → 국적 → 소환 순환
+  const [summon, setSummon] = useState<Mark[][]>(() => normalizeSummon(null, COLS, ROWS)); // 칸별 소환 O/X [계정][칸]
 
   // 각 화면 위치의 좌우 이동값. 끌고 있는 열도 이 값을 그대로 쓴다.
   const shiftAnims = useRef(Array.from({ length: COLS }, () => new Animated.Value(0))).current;
@@ -235,6 +238,8 @@ export default function App() {
       const savedLogin = await AsyncStorage.getItem(STORAGE_LOGIN_KEY);
       const savedLevels = await AsyncStorage.getItem(STORAGE_LEVELS_KEY);
       const savedSubLevels = await AsyncStorage.getItem(STORAGE_SUBLEVELS_KEY);
+      const savedSummon = await AsyncStorage.getItem(STORAGE_SUMMON_KEY);
+      if (savedSummon !== null) setSummon(normalizeSummon(JSON.parse(savedSummon), COLS, ROWS));
       const savedRows = await AsyncStorage.getItem(STORAGE_ROWS_KEY);
       const savedRowChecks = await AsyncStorage.getItem(STORAGE_ROWCHECKS_KEY);
       const loadedRows = normalizeRows(savedRows !== null ? JSON.parse(savedRows) : null);
@@ -427,6 +432,14 @@ export default function App() {
       [STORAGE_ROWS_KEY, JSON.stringify(next)],
       [STORAGE_ROWCHECKS_KEY, JSON.stringify(kept)],
     ]);
+  };
+
+  // 소환 보기에서 칸 누르기: 빈칸 → O → X → 빈칸. 캐릭 정보라 확정한 날에도 고칠 수 있다.
+  const toggleSummon = async (rowIndex: number, colId: number) => {
+    const next = summon.map((c) => [...c]);
+    next[colId][rowIndex] = nextMark(next[colId][rowIndex]);
+    setSummon(next);
+    await AsyncStorage.setItem(STORAGE_SUMMON_KEY, JSON.stringify(next));
   };
 
   const moveColumn = async (from: number, to: number) => {
@@ -691,12 +704,12 @@ export default function App() {
 
         <View style={styles.resetRow}>
           <TouchableOpacity
-            style={[styles.nationButton, nationView && styles.nationButtonOn]}
-            onPress={() => setNationView((v) => !v)}
+            style={[styles.nationButton, cellView !== 'name' && styles.nationButtonOn]}
+            onPress={() => setCellView(nextView)}
             activeOpacity={0.7}
-            accessibilityLabel={nationView ? '국적 보기 끄기' : '국적 보기'}
+            accessibilityLabel={`지금 ${VIEW_LABELS[cellView]} 보기, 누르면 ${VIEW_LABELS[nextView(cellView)]}`}
           >
-            <Text style={[styles.nationText, nationView && styles.nationTextOn]}>국적</Text>
+            <Text style={[styles.nationText, cellView !== 'name' && styles.nationTextOn]}>{VIEW_LABELS[cellView]}</Text>
           </TouchableOpacity>
           <TouchableOpacity style={styles.resetButton} onPress={resetOrder} activeOpacity={0.7}>
             <Text style={styles.resetIcon}>↺</Text>
@@ -779,7 +792,7 @@ export default function App() {
                   return (
                     <TouchableOpacity
                       key={rowIndex}
-                      disabled={isFinalized || isDisabled}
+                      disabled={cellView !== 'summon' && (isFinalized || isDisabled)}
                       style={[
                         styles.cell,
                         { height: cellSize },
@@ -788,12 +801,18 @@ export default function App() {
                             : (isDone ? styles.doneBg : styles.pendingBg)
                         )
                       ]}
-                      onPress={() => toggleButton(rowIndex, colId)}
+                      onPress={() => (cellView === 'summon' ? toggleSummon(rowIndex, colId) : toggleButton(rowIndex, colId))}
                     >
                       {isHighlightCell(rowIndex, colId) && <View style={styles.firstCellHighlight} pointerEvents="none" />}
-                      <Text style={styles.cellLabel} numberOfLines={1}>
-                        {(nationView ? NATIONS[colId][rowIndex] : SUB_LABELS[colId][rowIndex]).split('').join(' ')}
-                      </Text>
+                      {cellView === 'summon' ? (
+                        <Text style={[styles.cellMark, summon[colId][rowIndex] === 'O' && styles.cellMarkO, summon[colId][rowIndex] === 'X' && styles.cellMarkX]}>
+                          {summon[colId][rowIndex] || '-'}
+                        </Text>
+                      ) : (
+                        <Text style={styles.cellLabel} numberOfLines={1}>
+                          {(cellView === 'nation' ? NATIONS[colId][rowIndex] : SUB_LABELS[colId][rowIndex]).split('').join(' ')}
+                        </Text>
+                      )}
                       {level !== null && (
                         <Text style={[styles.cellLevel, level >= HIGH_LEVEL && styles.cellLevelHigh]} numberOfLines={1}>{level}</Text>
                       )}
@@ -879,6 +898,9 @@ const styles = StyleSheet.create({
   nationButtonOn: { backgroundColor: '#6c5ce7' },
   nationText: { fontSize: 14, fontWeight: 'bold', color: '#636e72' },
   nationTextOn: { color: '#fff' },
+  cellMark: { fontSize: 15, lineHeight: 18, fontWeight: '900', color: '#8a94a3', textAlign: 'center' },
+  cellMarkO: { color: '#1e5bb8' },
+  cellMarkX: { color: '#c0392b' },
   backupButton: { marginLeft: 14 },
   backupIcon: { fontSize: 16, lineHeight: 22 },
   resetButton: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#fff', justifyContent: 'center', alignItems: 'center', elevation: 2 },
