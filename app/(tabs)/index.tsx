@@ -10,7 +10,7 @@ import MainMenu from '@/components/main-menu';
 import RowEditor from '@/components/row-editor';
 import { CheckRow, DEFAULT_ROWS, LOGIN_ROW_ID, MISSION_ROW_ID, normalizeRows } from '@/lib/rows';
 import { normalizeLevels, normalizeSubLevels } from '@/lib/levels';
-import { CellView, Mark, VIEW_LABELS, nextMark, nextView, normalizeSummon } from '@/lib/summon';
+import { CellView, Mark, MarkView, VIEW_LABELS, isMarkView, nextMark, nextView, normalizeSummon } from '@/lib/summon';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
@@ -52,6 +52,8 @@ const STORAGE_LOGIN_KEY = '@gersang_login_v1';   // 접속 체크 (미션처럼 
 const STORAGE_ROWS_KEY = '@gersang_rows_v1';             // 체크 줄 목록 [{ id, label }]. lib/backup.ts 의 KEY 와 같은 값
 const STORAGE_ROWCHECKS_KEY = '@gersang_rowchecks_v1';   // 추가한 줄의 체크 { [id]: boolean[] } (매일 초기화). lib/backup.ts 의 KEY 와 같은 값
 const STORAGE_SUMMON_KEY = '@gersang_summon_v1';         // 칸별 소환 O/X [계정][칸] (매일 초기화하지 않음). lib/backup.ts 의 KEY 와 같은 값
+const STORAGE_RYUDO_KEY = '@gersang_ryudo_v1';           // 칸별 류도 O/X (소환과 같은 형식). lib/backup.ts 의 KEY 와 같은 값
+const MARK_KEYS: Record<MarkView, string> = { summon: STORAGE_SUMMON_KEY, ryudo: STORAGE_RYUDO_KEY };
 const STORAGE_LEVELS_KEY = '@gersang_levels_v1'; // 메뉴에서 고친 대표 캐릭(맨 윗칸) 레벨 [계정] (폰에만 저장). lib/backup.ts 의 KEY 와 같은 값
 const STORAGE_SUBLEVELS_KEY = '@gersang_sublevels_v1'; // 나머지 캐릭(2·3번째 칸) 레벨 [계정][2] (폰에만 저장, 기본 210). lib/backup.ts 의 KEY 와 같은 값
 
@@ -133,8 +135,12 @@ export default function App() {
   const [levels, setLevels] = useState<(number | null)[][]>(() => LEVELS.map((l, c) => [l, ...normalizeSubLevels(null, COLS)[c]]));
   const [menuOpen, setMenuOpen] = useState(false);
   const [levelEditOpen, setLevelEditOpen] = useState(false);
-  const [cellView, setCellView] = useState<CellView>('name'); // 칸에 보여 줄 것: 이름 → 국적 → 소환 순환
-  const [summon, setSummon] = useState<Mark[][]>(() => normalizeSummon(null, COLS, ROWS)); // 칸별 소환 O/X [계정][칸]
+  const [cellView, setCellView] = useState<CellView>('name'); // 칸에 보여 줄 것: 이름 → 국적 → 소환 → 류도 순환
+  // 칸별 O/X [계정][칸]. 소환·류도 따로
+  const [marks, setMarks] = useState<Record<MarkView, Mark[][]>>(() => ({
+    summon: normalizeSummon(null, COLS, ROWS),
+    ryudo: normalizeSummon(null, COLS, ROWS),
+  }));
 
   // 각 화면 위치의 좌우 이동값. 끌고 있는 열도 이 값을 그대로 쓴다.
   const shiftAnims = useRef(Array.from({ length: COLS }, () => new Animated.Value(0))).current;
@@ -239,7 +245,11 @@ export default function App() {
       const savedLevels = await AsyncStorage.getItem(STORAGE_LEVELS_KEY);
       const savedSubLevels = await AsyncStorage.getItem(STORAGE_SUBLEVELS_KEY);
       const savedSummon = await AsyncStorage.getItem(STORAGE_SUMMON_KEY);
-      if (savedSummon !== null) setSummon(normalizeSummon(JSON.parse(savedSummon), COLS, ROWS));
+      const savedRyudo = await AsyncStorage.getItem(STORAGE_RYUDO_KEY);
+      setMarks({
+        summon: normalizeSummon(savedSummon !== null ? JSON.parse(savedSummon) : null, COLS, ROWS),
+        ryudo: normalizeSummon(savedRyudo !== null ? JSON.parse(savedRyudo) : null, COLS, ROWS),
+      });
       const savedRows = await AsyncStorage.getItem(STORAGE_ROWS_KEY);
       const savedRowChecks = await AsyncStorage.getItem(STORAGE_ROWCHECKS_KEY);
       const loadedRows = normalizeRows(savedRows !== null ? JSON.parse(savedRows) : null);
@@ -434,12 +444,12 @@ export default function App() {
     ]);
   };
 
-  // 소환 보기에서 칸 누르기: 빈칸 → O → X → 빈칸. 캐릭 정보라 확정한 날에도 고칠 수 있다.
-  const toggleSummon = async (rowIndex: number, colId: number) => {
-    const next = summon.map((c) => [...c]);
+  // 소환·류도 보기에서 칸 누르기: 빈칸 → O → X → 빈칸. 캐릭 정보라 확정한 날에도 고칠 수 있다.
+  const toggleMark = async (view: MarkView, rowIndex: number, colId: number) => {
+    const next = marks[view].map((c) => [...c]);
     next[colId][rowIndex] = nextMark(next[colId][rowIndex]);
-    setSummon(next);
-    await AsyncStorage.setItem(STORAGE_SUMMON_KEY, JSON.stringify(next));
+    setMarks({ ...marks, [view]: next });
+    await AsyncStorage.setItem(MARK_KEYS[view], JSON.stringify(next));
   };
 
   const moveColumn = async (from: number, to: number) => {
@@ -792,7 +802,7 @@ export default function App() {
                   return (
                     <TouchableOpacity
                       key={rowIndex}
-                      disabled={cellView !== 'summon' && (isFinalized || isDisabled)}
+                      disabled={!isMarkView(cellView) && (isFinalized || isDisabled)}
                       style={[
                         styles.cell,
                         { height: cellSize },
@@ -801,12 +811,12 @@ export default function App() {
                             : (isDone ? styles.doneBg : styles.pendingBg)
                         )
                       ]}
-                      onPress={() => (cellView === 'summon' ? toggleSummon(rowIndex, colId) : toggleButton(rowIndex, colId))}
+                      onPress={() => (isMarkView(cellView) ? toggleMark(cellView, rowIndex, colId) : toggleButton(rowIndex, colId))}
                     >
                       {isHighlightCell(rowIndex, colId) && <View style={styles.firstCellHighlight} pointerEvents="none" />}
-                      {cellView === 'summon' ? (
-                        <Text style={[styles.cellMark, summon[colId][rowIndex] === 'O' && styles.cellMarkO, summon[colId][rowIndex] === 'X' && styles.cellMarkX]}>
-                          {summon[colId][rowIndex] || '-'}
+                      {isMarkView(cellView) ? (
+                        <Text style={[styles.cellMark, marks[cellView][colId][rowIndex] === 'O' && styles.cellMarkO, marks[cellView][colId][rowIndex] === 'X' && styles.cellMarkX]}>
+                          {marks[cellView][colId][rowIndex] || '-'}
                         </Text>
                       ) : (
                         <Text style={styles.cellLabel} numberOfLines={1}>

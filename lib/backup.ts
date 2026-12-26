@@ -21,6 +21,7 @@ const KEY = {
   rows: '@gersang_rows_v1', // 체크 줄 목록 [{ id, label }] (app/(tabs)/index.tsx)
   rowchecks: '@gersang_rowchecks_v1', // 추가한 체크 줄의 체크 { [id]: boolean[] } (app/(tabs)/index.tsx)
   summon: '@gersang_summon_v1', // 칸별 소환 O/X [계정][칸] (app/(tabs)/index.tsx)
+  ryudo: '@gersang_ryudo_v1', // 칸별 류도 O/X (소환과 같은 형식)
   samin: '@gersang_samin_v1', // 삼인검 { active, records } (app/samingeom.tsx)
 } as const;
 
@@ -216,8 +217,9 @@ export function parseBackup(text: string): ParsedBackup {
     const v = d[KEY.rowchecks];
     if (!isPlainObject(v) || !Object.values(v).every((c) => Array.isArray(c))) return bad;
   }
-  if (KEY.summon in d) {
-    const v = d[KEY.summon];
+  for (const k of [KEY.summon, KEY.ryudo]) {
+    if (!(k in d)) continue;
+    const v = d[k];
     if (!Array.isArray(v) || !v.every((c) => Array.isArray(c))) return bad;
   }
   if (KEY.date in d) {
